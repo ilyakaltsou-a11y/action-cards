@@ -7,13 +7,13 @@
     <title>English by Pictures</title>
     <script>
       if (window.location.protocol === "file:") {
-        window.location.replace(`http://127.0.0.1:5176/${window.location.search || "?v=84"}`);
+        window.location.replace(`http://127.0.0.1:5176/${window.location.search || "?v=85"}`);
       }
     </script>
     <link rel="manifest" href="manifest.webmanifest" />
-    <link rel="stylesheet" href="styles.css?v=84" />
-    <link rel="stylesheet" href="mountain.css?v=84" />
-    <link rel="stylesheet" href="journey.css?v=84" />
+    <link rel="stylesheet" href="styles.css?v=85" />
+    <link rel="stylesheet" href="mountain.css?v=85" />
+    <link rel="stylesheet" href="journey.css?v=85" />
   </head>
   <body data-screen="home">
     <div class="landscape-backdrop" aria-hidden="true"></div>
@@ -56,6 +56,7 @@
         </div>
         <div class="home-library"><div class="section-heading"><h3>Мои наборы</h3><button type="button" class="soft-button home-choose-sets" id="homeDeckButton"><svg class="ui-icon" aria-hidden="true"><use href="assets/icons.svg#folder"></use></svg>Выбрать наборы</button></div><div class="home-folder-list" id="homeFolders"></div></div>
         <button class="home-add-words soft-button" id="homeAddWordsButton" type="button"><svg class="ui-icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg>Добавить слова</button>
+        <button class="home-add-words soft-button" id="homeSongButton" type="button"><svg class="ui-icon" aria-hidden="true"><use href="assets/icons.svg#music"></use></svg>Карточки по песне</button>
       </section>
       <section class="workspace-screen" id="progressScreen" aria-labelledby="progressTitle" hidden>
         <p class="section-kicker">Шаг за шагом</p><h2 id="progressTitle">Твой прогресс</h2>
@@ -624,23 +625,30 @@
         <div class="dialog-head">
           <div>
             <p class="section-kicker">Песня</p>
-            <h2>Новые карточки</h2>
+            <h2>Карточки по песне</h2>
           </div>
           <button class="icon-button" id="closeSongButton" type="button" aria-label="Закрыть создание по песне">×</button>
         </div>
         <form class="creator-form" id="songForm">
           <label class="word-field">
             <span>Песня или исполнитель</span>
-            <input id="songTitleInput" type="text" autocomplete="off" placeholder="Например: Radiohead — Creep" />
+            <input id="songTitleInput" type="text" autocomplete="off" placeholder="Например: Arctic Monkeys — Do I Wanna Know?" maxlength="120" />
           </label>
           <button class="soft-link-button" id="songLyricsLink" type="button">Найти песню с AI</button>
           <div class="song-candidates" id="songCandidates" hidden></div>
+          <div class="study-mode-switch" role="group" aria-label="Источник фраз">
+            <button type="button" data-song-source="theme" aria-pressed="true">По смыслу песни</button>
+            <button type="button" data-song-source="lines" aria-pressed="false">Мои строки</button>
+          </div>
+          <label class="word-field" id="songTextField" hidden>
+            <span>Выбранные строки</span>
+            <textarea id="songTextInput" rows="5" autocomplete="off" placeholder="Вставь нужные фрагменты, каждый с новой строки."></textarea>
+          </label>
           <div class="song-folder-picker">
             <div class="folder-box-head">
               <h3>Куда сохранить</h3>
               <span id="songFolderPreview">Только песни</span>
             </div>
-            <p class="field-help">Выбери готовую папку. Если нужна новая, введи ее название ниже и нажми плюс.</p>
             <div class="folder-tree song-folder-tree" id="songFolderTree" role="tree" aria-label="Выбор папки для песни"></div>
             <div class="song-folder-create-row">
               <label class="word-field">
@@ -650,12 +658,10 @@
               <button class="folder-add-button" id="addSongFolderButton" type="button" aria-label="Создать папку песни">+</button>
             </div>
           </div>
-          <label class="word-field">
-            <span>Текст или фразы песни</span>
-            <textarea id="songTextInput" rows="8" autocomplete="off" placeholder="Вставь сюда свои строки или фразы. Каждая строка станет отдельной карточкой."></textarea>
-          </label>
-          <p class="field-help">Лучше 5-24 строки за раз. Повторы слов приложение пропустит, чтобы не создавать одинаковые карточки.</p>
-          <button class="main-button" id="createSongButton" type="submit">Создать карточки</button>
+          <button class="soft-button" id="prepareSongButton" type="button">Подобрать фразы</button>
+          <fieldset id="songPhrasePreview" class="song-phrase-preview" hidden><legend>Фразы для карточек</legend><div id="songPhraseChoices"></div></fieldset>
+          <label class="picture-translation-setting"><input type="checkbox" id="songWithImages" checked /><span>С картинками</span></label>
+          <button class="main-button" id="createSongButton" type="submit" hidden>Создать карточки</button>
         </form>
         <div class="status-box" id="songStatus" role="status">Готово к созданию карточек по песне.</div>
       </section>
@@ -725,10 +731,11 @@
         </div>
       </section>
     </dialog>
-    <script src="modules/practice-selection.js?v=84"></script>
-    <script src="modules/card-import.js?v=84"></script>
-    <script src="modules/activity.js?v=84"></script>
-    <script src="modules/swipe.js?v=84"></script>
+    <script src="modules/practice-selection.js?v=85"></script>
+    <script src="modules/card-import.js?v=85"></script>
+    <script src="modules/song-cards.js?v=85"></script>
+    <script src="modules/activity.js?v=85"></script>
+    <script src="modules/swipe.js?v=85"></script>
     <dialog class="deck-dialog" id="offlineDialog"><section class="deck-dialog-panel" aria-label="Офлайн-доступ"><div class="dialog-head"><div><p class="section-kicker">Всегда с собой</p><h2>Офлайн-доступ</h2></div><button type="button" class="icon-button" id="closeOfflineButton" aria-label="Закрыть офлайн-доступ">×</button></div><div id="offlineFolders" class="offline-folders"></div><div class="profile-actions"><button type="button" class="primary-button" id="downloadOfflineButton"><svg class="ui-icon" aria-hidden="true"><use href="assets/icons.svg#arrow-down-to-line"></use></svg>Скачать</button><button type="button" class="soft-button" id="clearOfflineButton">Удалить загрузки</button></div><button type="button" class="soft-button" id="studyOfflineButton">Учить загруженные карточки</button><p id="offlineStatus" role="status" aria-live="polite"></p></section></dialog>
     <dialog class="deck-dialog" id="themesDialog"><section class="deck-dialog-panel" aria-label="Тема оформления"><div class="dialog-head"><h2>Тема оформления</h2><button type="button" class="icon-button" id="closeThemesButton" aria-label="Закрыть темы">×</button></div><div class="theme-grid" id="themeGrid" role="group" aria-label="Выбор пейзажа"></div></section></dialog>
     <dialog class="deck-dialog" id="noteWordsDialog"><section class="deck-dialog-panel note-words-panel" aria-label="Задание из слов"><div class="dialog-head"><h2>Задание из слов</h2><button type="button" class="icon-button" id="closeNoteWordsButton" aria-label="Закрыть выбор слов">×</button></div><label class="word-field"><span>Язык</span><select id="noteWordsLanguage"><option value="english">English</option><option value="polish">Polski</option></select></label><label class="word-field"><span>Поиск слов</span><input id="noteWordsSearch" type="search" /></label><div class="note-word-choices" id="noteWordChoices"></div><p id="noteWordsCount" role="status"></p><p id="noteWordsStatus" role="status" aria-live="polite"></p><button type="button" class="main-button" id="createNoteExerciseButton">Создать задание</button></section></dialog>
@@ -737,8 +744,8 @@
       <button type="button" data-workspace-route="cards" aria-label="Карточки" title="Карточки"><svg class="ui-icon" aria-hidden="true"><use href="assets/icons.svg#layers"></use></svg><span>Карточки</span></button>
       <button type="button" data-workspace-route="texts" aria-label="Тексты" title="Тексты"><svg class="ui-icon" aria-hidden="true"><use href="assets/icons.svg#book-open"></use></svg><span>Тексты</span></button>
     </nav>
-    <script src="modules/profile-backup.js?v=84"></script>
-    <script src="modules/workspace.js?v=84"></script>
+    <script src="modules/profile-backup.js?v=85"></script>
+    <script src="modules/workspace.js?v=85"></script>
     <dialog id="studyTimeDialog" class="deck-dialog" aria-labelledby="studyTimeTitle">
       <section class="deck-dialog-panel study-time-panel">
         <h2 id="studyTimeTitle">Сколько времени на английский?</h2>
@@ -750,11 +757,11 @@
         <button type="button" class="soft-button" id="skipStudyTimeButton">Без таймера</button>
       </section>
     </dialog>
-    <script src="modules/study-session.js?v=84"></script>
-    <script src="modules/study-timer.js?v=84"></script>
-    <script src="modules/text-library.js?v=84"></script>
-    <script src="modules/vendor/ts-fsrs.js?v=84"></script>
-    <script src="modules/review-queue.js?v=84"></script>
-    <script src="app.js?v=84"></script>
+    <script src="modules/study-session.js?v=85"></script>
+    <script src="modules/study-timer.js?v=85"></script>
+    <script src="modules/text-library.js?v=85"></script>
+    <script src="modules/vendor/ts-fsrs.js?v=85"></script>
+    <script src="modules/review-queue.js?v=85"></script>
+    <script src="app.js?v=85"></script>
   </body>
 </html>

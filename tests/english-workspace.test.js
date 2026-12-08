@@ -7,7 +7,7 @@ const { parseHTML } = require("linkedom");
 const root = path.resolve(__dirname, "..");
 const defaults = JSON.parse(fs.readFileSync(path.join(root, "public/default-cards.json")));
 
-async function launch({ offline = false, saved, storedFolder = "all", exerciseResponse, exerciseFailureStatus, localStudySettings, importPlan, importImage, beforeSave, initialStorage = [], failLocalSave = false, cachesMock, chooseGoal = true, confirm = () => true } = {}) {
+async function launch({ offline = false, saved, storedFolder = "all", exerciseResponse, exerciseFailureStatus, localStudySettings, importPlan, importImage, beforeSave, initialStorage = [], failLocalSave = false, cachesMock, chooseGoal = true, confirm = () => true, songReply } = {}) {
   const { document, window } = parseHTML(fs.readFileSync(path.join(root, "public/index.html"), "utf8"));
   const storage = new Map([["action-cards:folder:v1", storedFolder], ...initialStorage]);
   let offlineNow = offline;
@@ -67,6 +67,8 @@ async function launch({ offline = false, saved, storedFolder = "all", exerciseRe
     if (route.includes("default-cards.json")) return { ok: true, json: async () => structuredClone(defaults) };
     if (offlineNow) throw new Error("Server unavailable");
     if (route.includes("/api/status")) return { ok: true, json: async () => ({ aiReady: true, deepSeekReady: true }) };
+    if (route === "/api/song-options") return { ok: true, json: async () => ({ candidates: [{ artist: "Arctic Monkeys", title: "Do I Wanna Know?" }] }) };
+    if (route === "/api/create-song-cards") return { ok: true, json: async () => songReply ? await songReply(JSON.parse(options.body)) : { cards: [] } };
     if (route === "/api/create-card") {
       const body = JSON.parse(options.body);
       return { ok: true, json: async () => ({ word: body.word, phrase: body.phrase || "I carry the bag.", translation: "Я несу сумку.", imageUrl: defaults.cards[0].imageUrl }) };
@@ -156,6 +158,110 @@ test("a correct typed answer enables known and the comparison never requests AI"
   assert.equal(el("studyAnswerResult").dataset.correct, "true");
   assert.equal(el("gotItButton").disabled, false);
   assert.equal(app.requests.length, requestCount);
+});
+
+const songDrafts = [
+  { word: "wonder", phrase: "I wonder whether my friend will join our walk.", translation: "Мне интересно, присоединится ли друг к нашей прогулке.", scene: "A person waiting by a park gate." },
+  { word: "wonder", phrase: "We wonder which path leads to the quiet lake.", translation: "Нам интересно, какая тропа ведёт к тихому озеру.", scene: "Two walkers at a path junction." },
+];
+
+test("song entry finds a title without generating images and previews selectable original phrases in a song folder", async () => {
+  const app = await launch({ songReply: () => ({ cards: songDrafts }) });
+  const el = (id) => app.document.getElementById(id);
+  el("homeSongButton").click();
+  assert.equal(el("songDialog").open, true);
+  assert.equal(el("songTextField").hidden, true);
+  el("songTitleInput").value = "Do I Wanna Know?";
+  el("songTitleInput").dispatchEvent(new app.window.Event("input"));
+  assert.match(el("songFolderPreview").textContent, /Только песни \/ Do I Wanna Know/);
+  el("songLyricsLink").click(); await app.flush();
+  assert.equal(el("songCandidates").children.length, 1);
+  el("songCandidates").firstElementChild.click(); await app.flush();
+  assert.equal(app.requests.some((request) => request.route === "/api/create-song-cards"), false);
+  el("prepareSongButton").click(); await app.flush();
+  const request = app.requests.find((item) => item.route === "/api/create-song-cards");
+  assert.equal(request.body.prepareOnly, true);
+  assert.equal(request.body.songTitle, "Arctic Monkeys — Do I Wanna Know?");
+  assert.equal(el("songPhraseChoices").children.length, 2);
+  assert.equal(app.requests.some((item) => item.route === "/api/import-cards/image"), false);
+  const second = el("songPhraseChoices").querySelectorAll("input")[1];
+  second.checked = false; second.dispatchEvent(new app.window.Event("change", { bubbles: true }));
+  assert.equal(el("createSongButton").textContent, "Создать карточки (1)");
+  el("songWithImages").checked = false;
+  el("songForm").dispatchEvent(new app.window.Event("submit", { cancelable: true })); await app.flush();
+  const saved = app.getSaved().cards.filter((card) => card.folderPath === "Только песни / Arctic Monkeys / Do I Wanna Know?");
+  assert.equal(saved.length, 1); assert.equal(saved[0].phrase, songDrafts[0].phrase);
+  assert.equal(saved[0].textOnly, true); assert.equal(saved[0].imageUrl, "");
+  assert.equal(app.api.currentCard().id, saved[0].id);
+  assert.equal(el("songDialog").open, false);
+});
+
+test("song image failures retain saved cards and retry only failures in the chosen existing folder", async () => {
+  let fails = true;
+  const app = await launch({ songReply: () => ({ cards: songDrafts }), importImage: (body) => {
+    if (fails && body.scene === songDrafts[1].scene) throw new Error("Image unavailable");
+    return { imageUrl: "/images/song-test.png" };
+  } });
+  const el = (id) => app.document.getElementById(id);
+  el("homeSongButton").click(); el("songTitleInput").value = "Do I Wanna Know?";
+  app.state.songParentFolder = "Только песни / Моя музыка";
+  el("songWithImages").checked = true;
+  el("prepareSongButton").click(); await app.flush();
+  el("songForm").dispatchEvent(new app.window.Event("submit", { cancelable: true })); await app.flush();
+  assert.equal(app.state.cards.filter((card) => card.folderPath === "Только песни / Моя музыка").length, 1);
+  assert.equal(el("songDialog").open, true);
+  assert.equal(el("songPhraseChoices").children.length, 1);
+  fails = false;
+  el("songForm").dispatchEvent(new app.window.Event("submit", { cancelable: true })); await app.flush();
+  assert.equal(app.state.cards.filter((card) => card.folderPath === "Только песни / Моя музыка").length, 2);
+  assert.equal(app.requests.filter((item) => item.route === "/api/import-cards/image").length, 3);
+});
+
+test("user song fragments deduplicate choruses without losing punctuation or distinct phrases with the same word", async () => {
+  const app = await launch({ songReply: () => ({ cards: [songDrafts[0], songDrafts[0], songDrafts[1]] }) });
+  const el = (id) => app.document.getElementById(id);
+  el("homeSongButton").click();
+  app.document.querySelector('[data-song-source="lines"]').click();
+  assert.equal(el("songTextField").hidden, false);
+  el("songTitleInput").value = "My song";
+  el("songTextInput").value = `${songDrafts[0].phrase}\n${songDrafts[0].phrase}\n${songDrafts[1].phrase}`;
+  el("prepareSongButton").click(); await app.flush();
+  const request = app.requests.find((item) => item.route === "/api/create-song-cards");
+  assert.deepEqual(request.body.lines, songDrafts.map((draft) => draft.phrase));
+  assert.equal(el("songPhraseChoices").children.length, 2);
+  el("songTitleInput").dispatchEvent(new app.window.Event("input"));
+  assert.equal(el("songPhrasePreview").hidden, true);
+  assert.equal(el("createSongButton").hidden, true);
+});
+
+test("song previews arriving after a profile switch cannot be saved in the new profile", async () => {
+  let resolve;
+  const app = await launch({ songReply: () => new Promise((done) => { resolve = done; }) });
+  const el = (id) => app.document.getElementById(id);
+  el("homeSongButton").click(); el("songTitleInput").value = "My song";
+  el("prepareSongButton").click(); await app.flush();
+  app.state.profileId = "other";
+  resolve({ cards: songDrafts }); await app.flush();
+  assert.equal(el("songPhrasePreview").hidden, true);
+  assert.equal(el("createSongButton").hidden, true);
+});
+
+test("song validation and failed preparation keep pasted lines and never start image requests", async () => {
+  const app = await launch({ songReply: () => { throw new Error("DeepSeek failed: 503"); } });
+  const el = (id) => app.document.getElementById(id);
+  el("homeSongButton").click(); el("prepareSongButton").click(); await app.flush();
+  assert.equal(app.requests.some((item) => item.route === "/api/create-song-cards"), false);
+  app.document.querySelector('[data-song-source="lines"]').click();
+  el("songTextInput").value = Array.from({ length: 25 }, (_, index) => `My own fragment number ${index}`).join("\n");
+  el("prepareSongButton").click(); await app.flush();
+  assert.match(el("songStatus").textContent, /24/);
+  assert.equal(app.requests.some((item) => item.route === "/api/create-song-cards"), false);
+  el("songTextInput").value = songDrafts[0].phrase;
+  el("prepareSongButton").click(); await app.flush();
+  assert.equal(el("songStatus").dataset.tone, "error");
+  assert.equal(el("songTextInput").value, songDrafts[0].phrase);
+  assert.equal(el("prepareSongButton").disabled, false);
+  assert.equal(app.requests.some((item) => item.route === "/api/import-cards/image"), false);
 });
 
 test("the study menu edits the visible card and deletes it only after confirmation, including offline persistence", async () => {

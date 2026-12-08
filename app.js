@@ -7,7 +7,7 @@ const LANGUAGE_KEY = "action-cards:language:v1";
 const POLISH_KEY = "action-cards:polish:v1";
 const ENGLISH_TRAINER_KEY = "action-cards:english-trainer:v1";
 const STUDY_SETTINGS_KEY = "action-cards:study-settings:v1";
-const DEFAULT_CARDS_URL = "default-cards.json?v=84";
+const DEFAULT_CARDS_URL = "default-cards.json?v=85";
 const STARTER_PACKS_KEY = "action-cards:starter-packs:v1";
 const BASIC_ACTIONS_PACK = "basic-actions-v1";
 const BASIC_ACTIONS_FOLDER = "Стартовые / Действия с предметами";
@@ -42,10 +42,8 @@ const BASIC_ACTION_MOTIONS = new Map([
 ].map(([phrase, icon]) => [songPhraseKey(phrase), icon]));
 const SONG_ROOT_FOLDER = "Только песни";
 const CREATE_CARD_TIMEOUT = 140 * 1000;
-const SONG_CARD_TIMEOUT = 480 * 1000;
 const POLISH_AI_TIMEOUT = 120 * 1000;
 const POLISH_PREFETCH_TARGET = 3;
-const MAX_SONG_LINES = 24;
 const TOPICS = [
   { id: "daily", label: "Быт" },
   { id: "work", label: "Работа и учеба" },
@@ -1239,6 +1237,7 @@ function createCard(draft) {
     word: draft.word,
     phrase: draft.phrase,
     translation: draft.translation,
+    textOnly: draft.textOnly === true,
     topic: draft.topic || inferTopic(draft),
     folderPath: normalizeFolderPath(draft.folderPath) || (state.activeFolder !== "all" ? state.activeFolder : defaultFolderForCard(draft)),
     scene: draft.scene,
@@ -1992,66 +1991,6 @@ function songPhraseKey(value = "") {
     .trim();
 }
 
-function uniqueSongDrafts(drafts = []) {
-  const existingPhraseKeys = new Set(state.cards.map((card) => songPhraseKey(card.phrase)).filter(Boolean));
-  const batchPhraseKeys = new Set();
-  const batchWords = new Set();
-
-  return drafts.filter((draft) => {
-    const phraseKey = songPhraseKey(draft.phrase);
-    const wordKey = normalizeWord(draft.word || keywordFromPhrase(draft.phrase));
-    if (!phraseKey || existingPhraseKeys.has(phraseKey) || batchPhraseKeys.has(phraseKey) || batchWords.has(wordKey)) {
-      return false;
-    }
-
-    batchPhraseKeys.add(phraseKey);
-    batchWords.add(wordKey);
-    return true;
-  });
-}
-
-async function requestSongDraftsFromLines(songTitle, lines) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), SONG_CARD_TIMEOUT);
-  const response = await fetch("/api/create-song-cards", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      songTitle,
-      lines,
-      existingPhrases: state.cards.map((card) => card.phrase).filter(Boolean).slice(0, 200),
-      existingWords: state.cards.map((card) => card.word).filter(Boolean).slice(0, 200),
-    }),
-    signal: controller.signal,
-  }).finally(() => clearTimeout(timeoutId));
-
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || "AI unavailable");
-  }
-
-  const data = await response.json();
-  return Array.isArray(data.cards) ? data.cards : [];
-}
-
-async function requestSongDraftsFromTitle(songTitle) {
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), SONG_CARD_TIMEOUT);
-  const response = await fetch("/api/create-song-cards", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ songTitle }),
-    signal: controller.signal,
-  }).finally(() => clearTimeout(timeoutId));
-
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(data.error || "AI unavailable");
-  }
-
-  const data = await response.json();
-  return Array.isArray(data.cards) ? data.cards : [];
-}
 
 function showDraft(draft) {
   state.draft = {
@@ -3751,12 +3690,9 @@ function closeActivityDialog() {
   closeAppDialog(els.activityDialog);
 }
 
-function updateSongLyricsLinks() {
-  // Kept for older call sites; song search now happens through DeepSeek.
-}
-
 function songTargetFolder() {
-  return normalizeFolderPath(state.songParentFolder) || SONG_ROOT_FOLDER;
+  const selected = normalizeFolderPath(state.songParentFolder);
+  return selected && selected !== SONG_ROOT_FOLDER ? selected : songAutoFolderPath(els.songTitleInput.value);
 }
 
 function getSongFolderTreePaths() {
@@ -3872,10 +3808,9 @@ function openSongDialog() {
   state.songParentFolder = SONG_ROOT_FOLDER;
   state.songExpandedFolders.add(SONG_ROOT_FOLDER);
   els.songFolderInput.value = "";
-  renderSongCandidates([]);
+  songCards.open();
   syncSongFolderFromTitle();
-  updateSongLyricsLinks();
-  setSongStatus("Выбери готовую папку внутри «Только песни». Чтобы создать новую, введи название рядом с плюсиком.", "neutral");
+  setSongStatus("По названию — оригинальные фразы по теме. Точные фрагменты можно вставить в «Мои строки».", "neutral");
   openAppDialog(els.songDialog);
 }
 
@@ -3888,158 +3823,41 @@ function setSongStatus(message, tone = "neutral") {
   els.songStatus.dataset.tone = tone;
 }
 
-function renderSongCandidates(candidates = []) {
-  els.songCandidates.replaceChildren();
-  els.songCandidates.hidden = !candidates.length;
-
-  candidates.forEach((candidate) => {
-    const title = [candidate.artist, candidate.title].filter(Boolean).join(" — ");
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "song-candidate";
-    button.innerHTML = `<strong>${title}</strong><span>${candidate.reason || "Похоже на эту песню."}</span>`;
-    button.addEventListener("click", async () => {
-      els.songTitleInput.value = title;
-      els.songCandidates.hidden = true;
-      syncSongFolderFromTitle();
-      setSongStatus("Песня выбрана. DeepSeek готовит карточки по смыслу песни без текста песни.", "work");
-      await createSongCards(null, { autoFolder: true });
-    });
-    els.songCandidates.append(button);
-  });
-}
-
-async function findSongWithAi() {
-  if (!els.songDialog.open) openSongDialog();
-  const query = normalizeFreeText(els.songTitleInput.value || els.songTextInput.value, 240);
-  if (!query) {
-    setSongStatus("Напиши примерное название, исполнителя или короткую подсказку.", "warn");
-    els.songTitleInput.focus();
-    return;
-  }
-
-  els.songLyricsLink.disabled = true;
-  setSongStatus("Ищу песню через AI. Полный текст песни не запрашиваю.", "work");
-
-  try {
-    const response = await fetch("/api/song-options", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query }),
-    });
-
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      throw new Error(data.error || "DeepSeek unavailable");
-    }
-
-    const data = await response.json();
-    const candidates = Array.isArray(data.candidates) ? data.candidates : [];
-    renderSongCandidates(candidates);
-    setSongStatus(candidates.length ? "Выбери подходящую песню из вариантов." : "AI не нашел уверенных вариантов. Уточни название или исполнителя.", candidates.length ? "ok" : "warn");
-  } catch (error) {
-    setSongStatus(`Не получилось найти песню: ${friendlyError(error.message)}.`, "error");
-  } finally {
-    els.songLyricsLink.disabled = false;
-  }
-}
-
-function splitSongLines(text) {
-  const seenPhrases = new Set();
-  const seenWords = new Set();
-
-  return String(text || "")
-    .split(/\n+|[.;!?]+/)
-    .map((line) => line.trim().replace(/\s+/g, " "))
-    .filter((line) => line.split(/\s+/).length >= 3)
-    .filter((line) => {
-      const phraseKey = songPhraseKey(line);
-      const wordKey = keywordFromPhrase(line);
-      if (!phraseKey || seenPhrases.has(phraseKey) || seenWords.has(wordKey)) return false;
-      seenPhrases.add(phraseKey);
-      seenWords.add(wordKey);
-      return true;
-    })
-    .slice(0, MAX_SONG_LINES);
-}
-
 function songAutoFolderPath(songTitle) {
   const song = parseSongTitle(songTitle);
-  const parts = [SONG_ROOT_FOLDER, song.artist || "AI песни", song.title || songTitle || "Новая песня"]
-    .map((part) => normalizeFolderPath(part))
-    .filter(Boolean);
-  return normalizeFolderPath(parts.join(" / "));
+  return normalizeFolderPath([SONG_ROOT_FOLDER, song.artist, song.title || "Новая песня"].filter(Boolean).join(" / "));
 }
 
-async function createSongCards(event, options = {}) {
-  event?.preventDefault();
-  const songTitle = normalizeFreeText(els.songTitleInput.value, 120);
-  const pastedLines = splitSongLines(els.songTextInput.value);
-  const folderPath = options.autoFolder && songTitle && !pastedLines.length ? songAutoFolderPath(songTitle) : songTargetFolder();
-
-  if (!songTitle && !pastedLines.length) {
-    setSongStatus("Введи название песни или вставь строки.", "warn");
-    return;
-  }
-  if (!folderPath || folderPath === SONG_ROOT_FOLDER) {
-    setSongStatus("Выбери папку внутри «Только песни» или создай новую плюсиком.", "warn");
-    return;
-  }
-
-  els.createSongButton.disabled = true;
-  setSongStatus(pastedLines.length
-    ? `Создаю до ${pastedLines.length} карточек одним пакетом. Повторы слов пропускаю.`
-    : "Создаю оригинальные учебные фразы по названию песни.",
-  "work");
-
-  try {
-    const aiReady = await updateAiStatus();
-    if (!aiReady) throw new Error(state.aiStatusMessage);
-    if (options.autoFolder) {
-      mergeFolders([SONG_ROOT_FOLDER, folderPath]);
-      state.songParentFolder = folderPath;
-      expandSongFolderAncestors(folderPath);
-    }
-
-    const drafts = pastedLines.length
-      ? await requestSongDraftsFromLines(songTitle, pastedLines)
-      : await requestSongDraftsFromTitle(songTitle);
-    const uniqueDrafts = uniqueSongDrafts(drafts);
-
-    if (!uniqueDrafts.length) {
-      setSongStatus("Новые карточки не созданы: эти строки или слова уже есть в колоде.", "warn");
-      return;
-    }
-
-    const now = Date.now();
-    const cards = uniqueDrafts.map((draft, index) => hydrateCard({
-      id: crypto.randomUUID(),
-      word: draft.word || keywordFromPhrase(draft.phrase),
-      phrase: draft.phrase,
-      translation: draft.translation || "",
-      topic: "general",
-      folderPath,
-      scene: draft.scene || "",
-      imagePreference: songTitle ? `Song study folder: ${songTitle}. Vertical phone-first image.` : "Vertical phone-first image.",
-      imageUrl: draft.imageUrl || "",
-      createdAt: now + index,
-      updatedAt: now + index,
-    }));
-
-    state.cards = [...cards, ...state.cards];
-    mergeFolders([SONG_ROOT_FOLDER, folderPath]);
-    state.activeFolder = folderPath;
-    localStorage.setItem(FOLDER_KEY, state.activeFolder);
+const songCards = globalThis.SongCards.create({
+  document, getCards: () => state.cards, getProfile: () => state.profileId,
+  getFolder: songTargetFolder, onTitle: syncSongFolderFromTitle, status: setSongStatus, error: friendlyError,
+  request: async (url, body, timeout) => {
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(timeout) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "AI unavailable");
+    return data;
+  },
+  onCard: (draft) => {
+    if (!globalThis.SongCards.unique([draft], state.cards).length) return false;
+    state.cards.push(createCard(draft));
+    mergeFolders([SONG_ROOT_FOLDER, draft.folderPath]);
     saveCards();
+  },
+  onComplete: (folderPath) => {
+    state.activeFolder = folderPath;
+    useStudyFolder(folderPath);
+    localStorage.setItem(FOLDER_KEY, folderPath);
+    saveCards();
+    setLanguage("english", { prefetch: false });
+    setEnglishPractice("cards");
     renderStudy(0);
-    closeSongDialog();
-    setStatus(`Создано карточек по песне: ${cards.length}.`, "ok");
-  } catch (error) {
-    setSongStatus(`Не получилось создать карточки: ${friendlyError(error.message)}.`, "error");
-  } finally {
-    els.createSongButton.disabled = false;
-  }
-}
+    if (els.songDialog.open) {
+      closeSongDialog();
+      mountainWorkspace.route("cards");
+    }
+  },
+});
 
 els.creatorForm.addEventListener("submit", (event) => {
   event.preventDefault();
@@ -4140,10 +3958,9 @@ els.deckDialog.addEventListener("click", (event) => {
   if (event.target === els.deckDialog) closeDeckDialog();
 });
 els.openSongButton.addEventListener("click", openSongDialog);
-els.songLyricsLink.addEventListener("click", findSongWithAi);
+document.getElementById("homeSongButton").addEventListener("click", openSongDialog);
 els.songTitleInput.addEventListener("input", () => {
   syncSongFolderFromTitle();
-  renderSongCandidates([]);
 });
 els.songFolderInput.addEventListener("input", renderSongFolderTree);
 els.addSongFolderButton.addEventListener("click", addNestedSongFolder);
@@ -4151,7 +3968,6 @@ els.closeSongButton.addEventListener("click", closeSongDialog);
 els.songDialog.addEventListener("click", (event) => {
   if (event.target === els.songDialog) closeSongDialog();
 });
-els.songForm.addEventListener("submit", createSongCards);
 
 els.clearButton.addEventListener("click", () => {
   if (!state.cards.length) return;
@@ -4320,7 +4136,6 @@ loadServerCards().catch(loadOfflineStarterCards);
 updateAiStatus();
 updateSpeechControls();
 updatePhraseMode();
-updateSongLyricsLinks();
 setInterval(updateAiStatus, 10000);
 setInterval(retryProfileSync, 30000);
 function refreshWaitingReviews() {

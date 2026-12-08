@@ -1,4 +1,4 @@
-const CACHE_NAME = "action-cards:v84";
+const CACHE_NAME = "action-cards:v85";
 const ASSETS = [
   "./",
   "./index.html",
@@ -9,6 +9,7 @@ const ASSETS = [
   "./modules/swipe.js",
   "./modules/practice-selection.js",
   "./modules/card-import.js",
+  "./modules/song-cards.js",
   "./modules/profile-backup.js",
   "./modules/workspace.js",
   "./modules/study-session.js",

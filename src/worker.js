@@ -1017,41 +1017,46 @@ async function createSongPhraseDrafts(env, songTitle) {
   return JSON.parse(extractResponseText(data)).cards || [];
 }
 
-async function createSongLineDrafts(env, songTitle, lines = [], existingPhrases = [], existingWords = []) {
+async function createSongLineDrafts(env, songTitle, lines = [], existingPhrases = []) {
   const seenLineKeys = new Set(existingPhrases.map(normalizePhraseKey).filter(Boolean));
   const cleanLines = [];
 
   for (const rawLine of lines) {
     const line = String(rawLine || "").trim().replace(/\s+/g, " ").slice(0, 180);
     const lineKey = normalizePhraseKey(line);
-    if (line.split(/\s+/).length < 3 || !lineKey || seenLineKeys.has(lineKey)) continue;
+    if (line.split(/\s+/).length < 2 || !lineKey || seenLineKeys.has(lineKey)) continue;
     seenLineKeys.add(lineKey);
     cleanLines.push(line);
     if (cleanLines.length >= MAX_SONG_LINES) break;
   }
 
   if (!cleanLines.length) return [];
-  const avoidWords = existingWords.map(cleanWord).filter(Boolean).slice(0, 200);
-
-  const data = await openaiResponses(env, {
-    model: env.TEXT_MODEL || TEXT_MODEL,
-    input: [
+  const messages = [
       {
         role: "system",
         content: [
           "Create flashcards from user-provided song lines.",
           "The user supplied the lines, so you may use each selected line as the English phrase.",
-          "Return useful learning cards only: skip repeated or near-duplicate phrases and skip cards whose target word repeats an earlier target word.",
-          "Do not use target words from the avoidWords list.",
+          "Return JSON with a cards array. Every card has word, phrase, translation and scene.",
+          "Skip repeated or near-duplicate phrases, but different phrases may teach the same word.",
           "Choose one clear B1-level target word from each phrase.",
           "Prefer concrete lines that can be shown in one picture.",
-          "Keep the phrase as one natural English sentence or line, with no added lyric continuation.",
+          "Copy the phrase exactly from one of the supplied lines. Do not fetch, reconstruct or continue lyrics, or add any words.",
           "Return a natural Russian translation and a very concrete vertical phone-first visual scene.",
           "No text should appear in the image scene.",
         ].join(" "),
       },
-      { role: "user", content: JSON.stringify({ songTitle, lines: cleanLines, maxCards: cleanLines.length, avoidWords }) },
-    ],
+      { role: "user", content: JSON.stringify({ songTitle, lines: cleanLines, maxCards: cleanLines.length }) },
+    ];
+  if (env.DEEPSEEK_API_KEY) {
+    const result = await deepseekJson(env, messages);
+    const supplied = new Set(cleanLines.map(normalizePhraseKey));
+    return dedupeSongDrafts(Array.isArray(result.cards) ? result.cards : [], existingPhrases)
+      .filter((card) => supplied.has(normalizePhraseKey(card.phrase)));
+  }
+  const data = await openaiResponses(env, {
+    model: env.TEXT_MODEL || TEXT_MODEL,
+    input: messages,
     text: {
       format: {
         type: "json_schema",
@@ -1084,11 +1089,12 @@ async function createSongLineDrafts(env, songTitle, lines = [], existingPhrases 
     },
   });
 
-  return dedupeSongDrafts(JSON.parse(extractResponseText(data)).cards || [], existingPhrases, existingWords);
+  const supplied = new Set(cleanLines.map(normalizePhraseKey));
+  return dedupeSongDrafts(JSON.parse(extractResponseText(data)).cards || [], existingPhrases)
+    .filter((card) => supplied.has(normalizePhraseKey(card.phrase)));
 }
 
-function dedupeSongDrafts(drafts = [], existingPhrases = [], existingWords = []) {
-  const seenWords = new Set(existingWords.map(cleanWord).filter(Boolean));
+function dedupeSongDrafts(drafts = [], existingPhrases = []) {
   const seenPhrases = new Set(existingPhrases.map(normalizePhraseKey).filter(Boolean));
   const cards = [];
 
@@ -1096,8 +1102,7 @@ function dedupeSongDrafts(drafts = [], existingPhrases = [], existingWords = [])
     const word = cleanWord(draft.word) || slugify(draft.phrase).split("-")[0] || "song";
     const phrase = String(draft.phrase || "").trim().replace(/\s+/g, " ");
     const phraseKey = normalizePhraseKey(phrase);
-    if (!phrase || seenWords.has(word) || seenPhrases.has(phraseKey)) continue;
-    seenWords.add(word);
+    if (!phrase || !String(draft.translation || "").trim() || !String(draft.scene || "").trim() || seenPhrases.has(phraseKey)) continue;
     seenPhrases.add(phraseKey);
     cards.push({ ...draft, word, phrase });
   }
@@ -1163,20 +1168,20 @@ async function createImage(env, scene, word, imagePreference = "") {
 }
 
 async function handleCreateSongCards(request, env) {
-  if (!env.OPENAI_API_KEY) {
-    return json({ error: "OPENAI_API_KEY is not set" }, 503);
-  }
-
   const body = await readJson(request);
+  if (!env.OPENAI_API_KEY && (body.prepareOnly !== true || !env.DEEPSEEK_API_KEY)) {
+    return json({ error: body.prepareOnly === true ? "Подключи DeepSeek для подбора фраз." : "OPENAI_API_KEY is not set" }, 503);
+  }
   const songTitle = cleanTitle(body.songTitle);
   const lines = Array.isArray(body.lines) ? body.lines : [];
+  if (lines.length > MAX_SONG_LINES) return json({ error: "Можно добавить до 24 разных фраз за раз." }, 400);
   const existingPhrases = Array.isArray(body.existingPhrases) ? body.existingPhrases : [];
-  const existingWords = Array.isArray(body.existingWords) ? body.existingWords : [];
   if (!songTitle && !lines.length) {
     return json({ error: "Song title is required" }, 400);
   }
 
-  const phraseDrafts = lines.length ? await createSongLineDrafts(env, songTitle, lines, existingPhrases, existingWords) : await createSongPhraseDrafts(env, songTitle);
+  const phraseDrafts = dedupeSongDrafts(lines.length ? await createSongLineDrafts(env, songTitle, lines, existingPhrases) : await createSongPhraseDrafts(env, songTitle), existingPhrases);
+  if (body.prepareOnly === true) return json({ cards: phraseDrafts, source: lines.length ? "user-lines" : "original" });
   const cards = await mapWithConcurrency(phraseDrafts, imageConcurrency(env), async (draft) => {
     const word = cleanWord(draft.word) || slugify(draft.phrase).split("-")[0] || "song";
     const imageContext = lines.length
